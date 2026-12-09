@@ -18,6 +18,13 @@ export async function POST(request: NextRequest) {
     const body = JSON.parse(rawBody)
     const event = String(request.headers.get('x-nakama-event') || body?.event || '')
     const payment = body?.payment || {}
+    logInfo('NAKAMA CALLBACK', 'Verified webhook received', {
+      event,
+      paymentId: String(payment.id || ''),
+      externalRef: String(payment.externalRef || ''),
+      status: String(payment.status || ''),
+      hasSignature: Boolean(request.headers.get('x-nakama-signature')),
+    })
     if (event !== 'payment.paid') return NextResponse.json({ success: true, message: 'Event acknowledged' })
 
     const orderId = String(payment.externalRef || '')
@@ -26,19 +33,26 @@ export async function POST(request: NextRequest) {
       const { data: topup } = await supabase.from('saldo_topup_orders')
         .select('topup_id,total_amount,status,midtrans_snap_token')
         .eq('topup_id', orderId).eq('midtrans_snap_token', paymentId).maybeSingle()
-      if (!topup) return NextResponse.json({ success: true, message: 'Topup not found' })
+      if (!topup) {
+        logWarn('NAKAMA CALLBACK', 'Paid topup not found', { orderId, paymentId })
+        return NextResponse.json({ success: false, error: 'Topup not found' }, { status: 404 })
+      }
       const expectedAmount = Math.round(Number(topup.total_amount || 0))
       const paidAmount = Math.round(Number(payment.chargedAmount ?? payment.amount ?? 0))
       if (paidAmount !== expectedAmount || String(payment.status || '') !== 'paid') return NextResponse.json({ success: false, error: 'Topup mismatch' }, { status: 409 })
       const { settleTopupOrder } = await import('@/lib/orders/settle-topup')
       const result = await settleTopupOrder(orderId)
+      if (!result.completed) return NextResponse.json({ success: false, error: 'Topup settlement incomplete' }, { status: 503 })
       return NextResponse.json({ success: true, completed: result.completed })
     }
     const { data: order } = await supabase.from('orders')
       .select('order_id,total_amount,status,transaction_id,user_web_id')
       .eq('payment_provider', 'nakama').eq('order_id', orderId).eq('transaction_id', paymentId)
       .not('user_web_id', 'is', null).maybeSingle()
-    if (!order) return NextResponse.json({ success: true, message: 'Order not found' })
+    if (!order) {
+      logWarn('NAKAMA CALLBACK', 'Paid order not found', { orderId, paymentId })
+      return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 })
+    }
 
     const expectedAmount = Math.round(Number(order.total_amount || 0))
     const paidAmount = Math.round(Number(payment.chargedAmount ?? payment.amount ?? 0))
@@ -47,7 +61,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Payment mismatch' }, { status: 409 })
     }
     const result = await settlePaidOrder(orderId, expectedAmount)
-    logInfo('NAKAMA CALLBACK', 'Payment processed', { orderId, paymentId, completed: result.completed })
+    if (!result.completed || !result.itemsReady) {
+      logError('NAKAMA CALLBACK', 'Payment paid but delivery incomplete', {
+        orderId, paymentId, completed: result.completed, itemsReady: result.itemsReady,
+      })
+      return NextResponse.json({ success: false, error: 'Delivery incomplete' }, { status: 503 })
+    }
+    logInfo('NAKAMA CALLBACK', 'Payment processed', { orderId, paymentId, completed: result.completed, itemsReady: result.itemsReady })
     return NextResponse.json({ success: true, completed: result.completed })
   } catch (error: any) {
     logError('NAKAMA CALLBACK', 'Webhook failed', { error: error?.message || String(error) })
