@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
 import { createClient } from '@supabase/supabase-js'
 import { logError, logInfo, logWarn } from '@/lib/logging/terminal-log'
-import { fetchQiospayMutasi, isQiospayPaymentForOrder } from '@/lib/payments/qiospay'
-import { settleQiospayOrder } from '@/lib/orders/settle-qiospay'
+import { settlePaidOrder } from '@/lib/orders/settle-order'
 import { getSessionUser } from '@/lib/auth'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
@@ -75,7 +74,7 @@ export async function POST(request: NextRequest) {
             logWarn('Payment Status', 'Bayar.gg amount mismatch', { orderId: order_id, expectedAmount, paidAmount: verified.finalAmount })
             return NextResponse.json({ success: true, status: 'pending', order_id, statusMessage: 'Nominal pembayaran tidak sesuai.' })
           }
-          const result = await settleQiospayOrder(order_id, expectedAmount)
+          const result = await settlePaidOrder(order_id, expectedAmount)
           return NextResponse.json({
             success: true,
             status: result.completed ? 'settlement' : 'pending',
@@ -97,8 +96,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (provider === 'qiospay') {
-      // Short-circuit from DB if callback already resolved the order.
+    if (provider === 'nakama') {
       if (orderInfo?.status === 'completed') {
         return NextResponse.json({
           success: true,
@@ -118,57 +116,25 @@ export async function POST(request: NextRequest) {
         })
       }
 
-      // Qiospay has no per-order status API. Poll recent mutasi and match by the
-      // unique amount we billed. If found, hand off to the webhook (parity with callback).
-      let mappedStatus = 'pending'
       try {
-        const expectedAmount = Math.round(Number(orderInfo?.total_amount))
-        const mutasi = await fetchQiospayMutasi()
-        const paid = Boolean(orderInfo.created_at) && mutasi.some((entry) =>
-          isQiospayPaymentForOrder(entry, expectedAmount, orderInfo.created_at, orderInfo.expired_at)
-        )
-
-        logInfo('Payment Status', 'Qiospay mutasi polled', {
-          orderId: order_id,
-          expectedAmount,
-          paid,
-          mutasiCount: mutasi.length,
-          orderCreatedAt: orderInfo.created_at,
-          orderExpiredAt: orderInfo.expired_at,
-          sameAmountEntries: mutasi.filter((entry) => Math.round(entry.amount) === expectedAmount).map((entry) => ({
-            date: entry.date || entry.time || null,
-            type: entry.type,
-            refid: entry.refid || null,
-          })).slice(0, 5),
-        })
-
-        if (paid) {
-          // Finalize DIRECTLY (in-process, awaited) instead of a fire-and-forget
-          // self-HTTP call. On Railway/serverless, fire-and-forget fetches are often
-          // killed before completing, leaving the order stuck "pending". Doing the
-          // work inline guarantees the account is ready before we report settlement.
-          const result = await settleQiospayOrder(order_id, expectedAmount)
-          mappedStatus = result.completed ? 'settlement' : 'pending'
-          logInfo('Payment Status', 'Qiospay settle result', {
-            orderId: order_id,
-            completed: result.completed,
-            itemsReady: result.itemsReady,
-          })
+        const { checkNakamaPayment, mapNakamaStatus } = await import('@/lib/payments/nakama')
+        const payment = await checkNakamaPayment(String(orderInfo.transaction_id || transaction_id || ''))
+        const mappedStatus = mapNakamaStatus(payment.status)
+        const expectedAmount = Math.round(Number(orderInfo.total_amount || 0))
+        const paidAmount = Math.round(Number(payment.chargedAmount ?? payment.amount ?? 0))
+        if (mappedStatus === 'settlement') {
+          if (String(payment.externalRef || '') !== String(order_id) || paidAmount !== expectedAmount) {
+            logWarn('Payment Status', 'NAKAMA Pay reference/amount mismatch', { orderId: order_id, externalRef: payment.externalRef, expectedAmount, paidAmount })
+            return NextResponse.json({ success: true, status: 'pending', transaction_id: payment.id, order_id, statusMessage: 'Data pembayaran tidak sesuai.' })
+          }
+          const result = await settlePaidOrder(order_id, expectedAmount)
+          return NextResponse.json({ success: true, status: result.completed ? 'settlement' : 'pending', transaction_id: payment.id, order_id, statusMessage: getStatusMessage(result.completed ? 'settlement' : 'pending') })
         }
-      } catch (qpErr: any) {
-        logWarn('Payment Status', 'Qiospay mutasi poll failed (non-fatal)', {
-          orderId: order_id,
-          error: qpErr?.message,
-        })
+        return NextResponse.json({ success: true, status: mappedStatus, transaction_id: payment.id, order_id, statusMessage: getStatusMessage(mappedStatus) })
+      } catch (error: any) {
+        logWarn('Payment Status', 'NAKAMA Pay status poll failed (non-fatal)', { orderId: order_id, error: error?.message })
+        return NextResponse.json({ success: true, status: 'pending', transaction_id: orderInfo.transaction_id, order_id, statusMessage: getStatusMessage('pending') })
       }
-
-      return NextResponse.json({
-        success: true,
-        status: mappedStatus,
-        transaction_id,
-        order_id,
-        statusMessage: getStatusMessage(mappedStatus),
-      })
     }
 
     if (provider === 'tokopay') {

@@ -3,7 +3,6 @@ import { createClient } from '@supabase/supabase-js'
 import { resolveWebPrice } from '@/lib/pricing'
 import { getSessionUser } from '@/lib/auth'
 import { logWarn } from '@/lib/logging/terminal-log'
-import { QIOSPAY_AMOUNT_REUSE_WINDOW_MS, QIOSPAY_MAX_UNIQUE_CODE } from '@/lib/payments/qiospay'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseServerKey =
@@ -17,10 +16,7 @@ const supabase = createClient(supabaseUrl, supabaseServerKey)
 /**
  * Payment preview endpoint.
  *
- * Given the cart + optional promo, returns the server-computed subtotal and, for
- * Qiospay, the "admin fee" (unique code) that will be added on top so the customer
- * knows the exact total BEFORE the QRIS is generated. The chosen admin fee is
- * returned so the checkout call can reuse the same code (kept consistent).
+ * Given the cart + optional promo, returns the server-computed subtotal.
  *
  * This is a lightweight, read-only preview: no captcha, no reservation, no order.
  */
@@ -122,47 +118,7 @@ export async function POST(request: NextRequest) {
 
     const netTotal = Math.max(1, Math.round(subtotal - promoDiscount))
 
-    // For Qiospay, do not reuse amounts that may still appear in recent mutasi.
     let adminFee = 0
-    if (activeGateway === 'qiospay') {
-      const base = netTotal
-      try {
-        const windowStart = new Date(Date.now() - QIOSPAY_AMOUNT_REUSE_WINDOW_MS).toISOString()
-        const [{ data: recentOrders }, { data: recentTopups }] = await Promise.all([
-          supabase.from('orders').select('total_amount')
-            .eq('payment_provider', 'qiospay')
-            .gte('created_at', windowStart)
-            .gte('total_amount', base + 1)
-            .lte('total_amount', base + QIOSPAY_MAX_UNIQUE_CODE),
-          supabase.from('saldo_topup_orders').select('total_amount')
-            .gte('created_at', windowStart)
-            .gte('total_amount', base + 1)
-            .lte('total_amount', base + QIOSPAY_MAX_UNIQUE_CODE),
-        ])
-
-        const taken = new Set<number>()
-        for (const row of recentOrders || []) taken.add(Math.round(Number(row.total_amount)))
-        for (const row of recentTopups || []) taken.add(Math.round(Number(row.total_amount)))
-        for (let attempt = 0; attempt < 50; attempt++) {
-          const code = Math.floor(Math.random() * QIOSPAY_MAX_UNIQUE_CODE) + 1
-          if (!taken.has(base + code)) {
-            adminFee = code
-            break
-          }
-        }
-        if (adminFee === 0) {
-          for (let code = 1; code <= QIOSPAY_MAX_UNIQUE_CODE; code++) {
-            if (!taken.has(base + code)) {
-              adminFee = code
-              break
-            }
-          }
-        }
-      } catch {
-        adminFee = 0
-      }
-      if (adminFee === 0) adminFee = 1
-    }
 
     return NextResponse.json({
       gateway: activeGateway,

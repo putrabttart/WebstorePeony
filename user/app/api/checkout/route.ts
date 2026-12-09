@@ -3,7 +3,6 @@ import { createClient } from '@supabase/supabase-js'
 import { resolveBotPrice, resolveWebPrice } from '@/lib/pricing'
 import { logError, logInfo, logWarn, summarizeOrderForLog } from '@/lib/logging/terminal-log'
 import { getSessionUser } from '@/lib/auth'
-import { buildDynamicQris, QIOSPAY_AMOUNT_REUSE_WINDOW_MS, QIOSPAY_MAX_UNIQUE_CODE } from '@/lib/payments/qiospay'
 
 const midtransClient = require('midtrans-client')
 
@@ -410,79 +409,6 @@ async function releaseReservedItemsForOrder(orderId: string) {
   }
 }
 
-/**
- * Qiospay callbacks/mutasi carry no order reference, only the paid amount.
- * To reconcile a payment to an order we make each pending Qiospay order's total
- * unique by adding a small "admin fee" (unique code, 1..QIOSPAY_MAX_UNIQUE_CODE
- * rupiah) on top of the real total. We pick a code not currently in use by another
- * recent Qiospay order/topup. A recently completed amount is also held because
- * it can remain visible in Qiospay's mutation feed and must not match a new order.
- *
- * `preferredCode` lets the checkout reuse the exact code previewed to the customer,
- * so the displayed admin fee matches the amount actually charged. If that code is
- * already taken (race), we fall back to a fresh unique code.
- *
- * Returns both the final amount and the admin fee (the unique code) so callers can
- * display the breakdown.
- */
-async function computeUniqueQiospayAmount(
-  baseAmount: number,
-  preferredCode?: number
-): Promise<{ amount: number; adminFee: number }> {
-  const base = Math.round(baseAmount)
-  const MAX = QIOSPAY_MAX_UNIQUE_CODE
-
-  try {
-    const windowStart = new Date(Date.now() - QIOSPAY_AMOUNT_REUSE_WINDOW_MS).toISOString()
-    const [{ data: recentOrders }, { data: recentTopups }] = await Promise.all([
-      supabase
-        .from('orders')
-        .select('total_amount')
-        .eq('payment_provider', 'qiospay')
-        .gte('created_at', windowStart)
-        .gte('total_amount', base + 1)
-        .lte('total_amount', base + MAX),
-      supabase
-        .from('saldo_topup_orders')
-        .select('total_amount')
-        .gte('created_at', windowStart)
-        .gte('total_amount', base + 1)
-        .lte('total_amount', base + MAX),
-    ])
-
-    const taken = new Set<number>()
-    for (const row of recentOrders || []) taken.add(Math.round(Number(row.total_amount)))
-    for (const row of recentTopups || []) taken.add(Math.round(Number(row.total_amount)))
-
-    // 1. Honor the previewed code if it's valid and still free.
-    if (preferredCode && preferredCode >= 1 && preferredCode <= MAX && !taken.has(base + preferredCode)) {
-      return { amount: base + preferredCode, adminFee: preferredCode }
-    }
-
-    // 2. Try random unique codes to reduce collision under concurrency.
-    for (let attempt = 0; attempt < 50; attempt++) {
-      const code = Math.floor(Math.random() * MAX) + 1
-      if (!taken.has(base + code)) {
-        return { amount: base + code, adminFee: code }
-      }
-    }
-
-    // 3. Fallback: linear scan for any free slot.
-    for (let code = 1; code <= MAX; code++) {
-      if (!taken.has(base + code)) {
-        return { amount: base + code, adminFee: code }
-      }
-    }
-  } catch (err: any) {
-    logWarn('CHECKOUT', 'Failed computing unique Qiospay amount', {
-      error: err?.message || String(err),
-    })
-    throw new Error('Tidak dapat mengamankan nominal unik pembayaran. Silakan coba lagi.')
-  }
-
-  throw new Error('Semua kode unik pembayaran sedang digunakan. Silakan coba lagi nanti.')
-}
-
 export async function POST(request: NextRequest) {
   try {
     // 0. Require a logged-in account to purchase.
@@ -860,14 +786,14 @@ export async function POST(request: NextRequest) {
 
       // 4. Finalize items + email (reuse the settle path; provider-agnostic).
       try {
-        const { settleQiospayOrder } = await import('@/lib/orders/settle-qiospay')
-        await settleQiospayOrder(orderId, Math.round(totalAmount))
+        const { settlePaidOrder } = await import('@/lib/orders/settle-order')
+        await settlePaidOrder(orderId, Math.round(totalAmount))
       } catch (e: any) {
         logWarn('CHECKOUT', 'Balance settle warning (non-fatal)', { orderId, error: e?.message })
       }
 
       // Balance payment is instantly paid — notify admin with a success event
-      // (not the "pending" new-order notice), since settleQiospayOrder won't fire
+      // (not the "pending" new-order notice), since settlePaidOrder won't fire
       // its own success notify for an order inserted as already-completed.
       await sendWebsiteOrderEventNotification({
         title: '✅ PEMBAYARAN BERHASIL (SALDO)',
@@ -1181,49 +1107,10 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    if (activeGateway === 'qiospay') {
-      const merchantCode = process.env.QIOSPAY_MERCHANT_CODE
-      const apiKey = process.env.QIOSPAY_API_KEY
-      const qrisString = process.env.QIOSPAY_QRIS_STRING
-
-      if (!merchantCode || !apiKey || !qrisString) {
-        logError('CHECKOUT', 'Qiospay credentials not configured')
-        return NextResponse.json(
-          { error: 'Server belum dikonfigurasi (Qiospay)' },
-          { status: 500 }
-        )
+    if (activeGateway === 'nakama') {
+      if (!process.env.NAKAMA_PAY_LICENSE_KEY) {
+        return NextResponse.json({ error: 'Server belum dikonfigurasi (NAKAMA Pay)' }, { status: 500 })
       }
-
-      // Qiospay callbacks carry no order reference, so make the nominal unique
-      // and reconcile by amount later (callback + mutasi polling).
-      // Reuse the admin fee previewed to the customer when possible for consistency.
-      const preferredAdminFee = Number(body.qiospayAdminFee)
-      const { amount: uniqueAmount, adminFee } = await computeUniqueQiospayAmount(
-        totalAmount,
-        Number.isInteger(preferredAdminFee) ? preferredAdminFee : undefined
-      )
-
-      let dynamicQris: string
-      try {
-        dynamicQris = buildDynamicQris(qrisString, uniqueAmount)
-      } catch (err: any) {
-        logError('CHECKOUT', 'Failed building Qiospay dynamic QRIS', {
-          orderId,
-          error: err?.message || String(err),
-        })
-        return NextResponse.json(
-          { error: 'Gagal membuat QRIS pembayaran' },
-          { status: 500 }
-        )
-      }
-
-      logInfo('CHECKOUT', 'Qiospay dynamic QRIS created', {
-        orderId,
-        baseAmount: totalAmount,
-        uniqueAmount,
-      })
-
-      // Reserve items (must check reserveResult.ok — RPC returns ok:false as data, not an error)
       const reservationResults: Array<any> = []
       for (const item of serverItems) {
         try {
@@ -1248,6 +1135,25 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: 'Stok produk tidak tersedia. Silakan hubungi admin.' }, { status: 400 })
       }
 
+      let payment: any
+      try {
+        const { createNakamaPayment } = await import('@/lib/payments/nakama')
+        payment = await createNakamaPayment({
+          externalRef: orderId,
+          amount: Math.round(totalAmount),
+          description: `Order ${orderId} - ${serverItems.map((item) => item.product.nama).join(', ').slice(0, 150)}`,
+          customerLabel: normalizedCustomerName,
+          expiresInMinutes: 15,
+        })
+      } catch (error: any) {
+        await releaseReservedItemsForOrder(orderId)
+        logError('CHECKOUT', 'NAKAMA Pay create payment failed', { orderId, error: error?.message })
+        return NextResponse.json({ error: `Gagal membuat pembayaran NAKAMA Pay: ${error?.message || 'unknown error'}` }, { status: 502 })
+      }
+
+      const chargedAmount = Math.round(Number(payment.chargedAmount ?? payment.amount ?? totalAmount))
+      const expiresAt = new Date(payment.expiresAt || Date.now() + 15 * 60 * 1000)
+
       const dbOrderItems = serverItems.map((item) => ({
         product_id: item.product.id,
         product_code: item.product.kode,
@@ -1265,16 +1171,16 @@ export async function POST(request: NextRequest) {
           customer_email: normalizedCustomerEmail,
           customer_phone: normalizedCustomerPhone,
           status: 'pending',
-          // total_amount stores the UNIQUE amount the customer must pay (base + unique code).
-          total_amount: uniqueAmount,
+          transaction_id: payment.id,
+          total_amount: chargedAmount,
           payment_method: 'qris',
-          payment_provider: 'qiospay',
-          payment_url: null,
+          payment_provider: 'nakama',
+          payment_url: payment.paymentUrl || null,
           items: dbOrderItems,
           promo_code: rawPromoCodeForPreCharge || null,
           promo_discount: preChargePromoDiscount,
           user_ref: sessionUser ? `web:${sessionUser.userId}` : null,
-          expired_at: new Date(Date.now() + 15 * 60000).toISOString(),
+          expired_at: (Number.isNaN(expiresAt.getTime()) ? new Date(Date.now() + 15 * 60000) : expiresAt).toISOString(),
         })
         .select()
         .single()
@@ -1295,26 +1201,28 @@ export async function POST(request: NextRequest) {
         customerName: normalizedCustomerName,
         customerEmail: normalizedCustomerEmail,
         customerPhone: normalizedCustomerPhone,
-        totalAmount: uniqueAmount,
+        totalAmount: chargedAmount,
         items: dbOrderItems,
       })
 
-      logInfo('CHECKOUT', 'Qiospay order successfully created', {
+      logInfo('CHECKOUT', 'NAKAMA Pay order successfully created', {
         orderId,
         itemsCount: serverItems.length,
-        uniqueAmount,
+        chargedAmount,
       })
 
       return NextResponse.json({
         success: true,
         orderId: orderId,
-        snapToken: '', // Not used for Qiospay
+        snapToken: '',
         redirectUrl: `/payment/${orderId}`,
-        qrString: dynamicQris,
-        amount: uniqueAmount,
+        checkoutUrl: payment.paymentUrl || '',
+        qrUrl: payment.qrImageUrl || '',
+        qrString: payment.qrString || '',
+        amount: chargedAmount,
         subtotal: Math.round(totalAmount),
-        adminFee,
-        transactionId: orderId,
+        adminFee: Math.max(0, chargedAmount - Math.round(totalAmount)),
+        transactionId: payment.id,
       })
     }
 

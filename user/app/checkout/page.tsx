@@ -30,7 +30,7 @@ export default function CheckoutPage() {
   } | null>(null)
   const [promoError, setPromoError] = useState('')
 
-  // Payment preview (gateway + admin fee for Qiospay), shown before generating QRIS.
+  // Server-computed payment preview.
   const [paymentInfo, setPaymentInfo] = useState<{
     gateway: string; subtotal: number; promoDiscount: number;
     netTotal: number; adminFee: number; total: number;
@@ -190,8 +190,6 @@ export default function CheckoutPage() {
           customerEmail: normalizedCustomerEmail,
           customerPhone: normalizedCustomerPhone,
           ...(appliedPromo ? { promoCode: appliedPromo.code, promoDiscount: appliedPromo.discount_amount } : {}),
-          // Reuse the previewed Qiospay admin fee so the charged total matches what was shown.
-          ...(paymentInfo?.gateway === 'qiospay' && paymentInfo.adminFee ? { qiospayAdminFee: paymentInfo.adminFee } : {}),
           // Pay with wallet balance instead of QRIS.
           ...(payMethod === 'balance' ? { payMethod: 'balance' } : {}),
         }),
@@ -223,16 +221,16 @@ export default function CheckoutPage() {
 
       if (data.qrString || data.qrUrl) {
         clearCart()
-        const params = new URLSearchParams({
-          orderId: data.orderId || '',
+        const pendingPayment = {
           qrString: data.qrString || '',
           qrUrl: data.qrUrl || '',
           transactionId: data.transactionId || '',
-        })
-        if (data.amount) params.set('amount', String(data.amount))
-        if (data.adminFee) params.set('adminFee', String(data.adminFee))
-        if (data.subtotal) params.set('subtotal', String(data.subtotal))
-        await router.push(`/order-pending?${params.toString()}`)
+          amount: data.amount || null,
+          adminFee: data.adminFee || null,
+          subtotal: data.subtotal || null,
+        }
+        sessionStorage.setItem(`pending_payment_${data.orderId}`, JSON.stringify(pendingPayment))
+        await router.push(`/order-pending?orderId=${encodeURIComponent(data.orderId || '')}`)
         return
       }
 
@@ -447,7 +445,7 @@ export default function CheckoutPage() {
                     ? 'Memproses Transaksi...'
                     : payMethod === 'balance'
                       ? `Bayar Pakai Saldo ${formatPrice(finalTotal)} ✦`
-                      : `Bayar Sekarang ${formatPrice(paymentInfo?.gateway === 'qiospay' ? (finalTotal + (paymentInfo.adminFee || 0)) : finalTotal)} ✦`}
+                      : `Bayar Sekarang ${formatPrice(finalTotal)} ✦`}
                 </button>
               </form>
             </div>
@@ -515,18 +513,6 @@ export default function CheckoutPage() {
                   <span className="text-[#720002]">{formatPrice(finalTotal)}</span>
                 </div>
 
-                {/* Qiospay admin fee — only for QRIS payment, not when paying with saldo */}
-                {payMethod !== 'balance' && paymentInfo?.gateway === 'qiospay' && paymentInfo.adminFee > 0 && (
-                  <div className="flex justify-between text-xs font-bold text-[#9E6B72]">
-                    <span className="flex items-center gap-1">
-                      Biaya Admin
-                      <span className="text-[10px] text-[#B8A0B2]" title="Kode unik untuk verifikasi pembayaran otomatis">
-                        (kode unik)
-                      </span>
-                    </span>
-                    <span className="text-[#720002]">{formatPrice(paymentInfo.adminFee)}</span>
-                  </div>
-                )}
 
                 {payMethod === 'balance' && (
                   <div className="flex justify-between text-xs font-bold text-[#9E6B72]">
@@ -538,19 +524,10 @@ export default function CheckoutPage() {
                 <div className="flex justify-between font-fredoka text-xl pt-1 border-t border-[#F4D6DC]">
                   <span className="text-[#720002]">Total</span>
                   <span className="text-[#DB8291]">
-                    {formatPrice(
-                      payMethod !== 'balance' && paymentInfo?.gateway === 'qiospay'
-                        ? finalTotal + (paymentInfo.adminFee || 0)
-                        : finalTotal
-                    )}
+                    {formatPrice(finalTotal)}
                   </span>
                 </div>
 
-                {payMethod !== 'balance' && paymentInfo?.gateway === 'qiospay' && paymentInfo.adminFee > 0 && (
-                  <p className="text-[10px] font-bold text-[#9E6B72] bg-[#FBEEF1] border border-[#F4D6DC] rounded-xl px-3 py-2 mt-1">
-                    ℹ️ Biaya admin {formatPrice(paymentInfo.adminFee)} adalah kode unik yang membantu sistem memverifikasi pembayaran Anda secara otomatis.
-                  </p>
-                )}
               </div>
             </div>
           </div>

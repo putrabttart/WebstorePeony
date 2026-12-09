@@ -17,7 +17,7 @@ import { upsertUser } from '../../database/users.js';
 import { createOrder, createOrderItems, updateOrderStatus, markItemsAsSent } from '../../database/orders.js';
 import { createMidtransQRISCharge, midtransStatus } from '../../payments/midtrans.js';
 import { createTokopayCharge, tokopayStatus } from '../../payments/tokopay.js';
-import { createQiospayCharge, qiospayStatus } from '../../payments/qiospay.js';
+import { createNakamaCharge, nakamaStatus } from '../../payments/nakama.js';
 import { createBayarGgCharge, bayarGgStatus } from '../../payments/bayargg.js';
 import { supabase } from '../../database/supabase.js';
 
@@ -231,16 +231,18 @@ export async function handlePurchase(ctx, productCode, quantity = 1) {
         console.error('[BAYARGG ERROR]', err);
         chargeResult = null;
       }
-    } else if (activeGateway === 'qiospay') {
-      paymentProvider = 'qiospay';
+    } else if (activeGateway === 'nakama') {
+      paymentProvider = 'nakama';
       try {
-        chargeResult = await createQiospayCharge({
+        chargeResult = await createNakamaCharge({
           order_id: orderId,
           gross_amount: totalAmount,
+          description: `Order Telegram ${orderId} - ${product.nama}`,
+          customer_name: ctx.from.first_name || 'Telegram Customer',
           ttl_ms: BOT_CONFIG.PAYMENT_TTL_MS,
         });
       } catch (err) {
-        console.error('[QIOSPAY ERROR]', err);
+        console.error('[NAKAMA PAY ERROR]', err);
         chargeResult = null;
       }
     } else if (activeGateway === 'tokopay') {
@@ -331,7 +333,7 @@ export async function handlePurchase(ctx, productCode, quantity = 1) {
     
     // Step 3: Generate and send QR code
     const chargedTotal = Number(chargeResult.gross_amount || totalAmount);
-    const qiospayFee = paymentProvider === 'qiospay' ? Number(chargeResult.admin_fee || 0) : 0;
+    const gatewayFee = Number(chargeResult.admin_fee || 0);
     const caption = `
 🛒 *ORDER PEMBAYARAN*
 
@@ -339,7 +341,7 @@ export async function handlePurchase(ctx, productCode, quantity = 1) {
 Produk: ${product.nama}
 📦 Jumlah: ${quantity}
 💰 Total: Rp ${chargedTotal.toLocaleString('id-ID')}
-${qiospayFee > 0 ? `Biaya Admin \(kode unik\): Rp ${qiospayFee.toLocaleString('id-ID')}` : ''}
+${gatewayFee > 0 ? `Kode unik pembayaran: Rp ${gatewayFee.toLocaleString('id-ID')}` : ''}
 
 ⏱️ QR Code valid 15 menit
 💳 Scan QRIS untuk melakukan pembayaran!
@@ -394,7 +396,7 @@ ${chargeResult.payment_url ? `\n🔗 Link Payment: ${chargeResult.payment_url}` 
       unitPrice,
       total: chargedTotal,
       baseTotal: totalAmount,
-      adminFee: qiospayFee,
+      adminFee: gatewayFee,
       status: 'pending',
       paymentProvider: paymentProvider,
       transactionId: chargeResult.transaction_id || null,
@@ -549,17 +551,20 @@ export async function getProviderPaymentStatus(orderId) {
     if (!order.transactionId) throw new Error('Invoice Bayar.gg tidak ditemukan');
     return bayarGgStatus(order.transactionId);
   }
-  if (order.paymentProvider === 'qiospay') return qiospayStatus(orderId, order);
+  if (order.paymentProvider === 'nakama') {
+    if (!order.transactionId) throw new Error('Payment ID NAKAMA Pay tidak ditemukan');
+    return nakamaStatus(order.transactionId);
+  }
   if (order.paymentProvider === 'tokopay') return tokopayStatus(orderId);
   return midtransStatus(orderId);
 }
 
-export async function restorePendingQiospayOrders(telegram) {
+export async function restorePendingGatewayOrders(telegram) {
   const nowIso = new Date().toISOString();
   const { data, error } = await supabase
     .from('orders')
     .select('order_id')
-    .in('payment_provider', ['qiospay', 'bayargg'])
+    .in('payment_provider', ['nakama', 'bayargg'])
     .eq('status', 'pending')
     .not('user_id', 'is', null)
     .gt('expired_at', nowIso)

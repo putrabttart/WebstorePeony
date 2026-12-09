@@ -9,15 +9,44 @@ function config() {
 
 async function request(path, options = {}) {
   const { apiKey, baseUrl } = config();
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers: {
-      Accept: 'application/json',
-      'X-API-Key': apiKey,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {}),
-    },
-  });
+  const method = String(options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  let response = null;
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      response = await fetch(`${baseUrl}${path}`, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'X-API-Key': apiKey,
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.headers || {}),
+        },
+      });
+      if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+        continue;
+      }
+      break;
+    } catch (error) {
+      lastError = error;
+      if (attempt < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+        continue;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (!response) {
+    const cause = lastError?.cause;
+    const detail = [lastError?.message, cause?.code, cause?.message].filter(Boolean).join(' | ');
+    throw new Error(`Bayar.gg network error: ${detail || 'fetch failed'}`);
+  }
   const text = await response.text();
   let json;
   try { json = JSON.parse(text); } catch { throw new Error(`Bayar.gg response bukan JSON (HTTP ${response.status})`); }

@@ -33,10 +33,9 @@ export const BOT_CONFIG = {
   // Midtrans
   MIDTRANS_SERVER_KEY: process.env.MIDTRANS_SERVER_KEY || '',
   MIDTRANS_IS_PRODUCTION: bool(process.env.MIDTRANS_IS_PRODUCTION, false),
-  QIOSPAY_MERCHANT_CODE: process.env.QIOSPAY_MERCHANT_CODE || '',
-  QIOSPAY_API_KEY: process.env.QIOSPAY_API_KEY || '',
-  QIOSPAY_QRIS_STRING: process.env.QIOSPAY_QRIS_STRING || '',
-  QIOSPAY_MAX_ADMIN_FEE: num(process.env.QIOSPAY_MAX_ADMIN_FEE, 300),
+  NAKAMA_PAY_LICENSE_KEY: process.env.NAKAMA_PAY_LICENSE_KEY || '',
+  NAKAMA_PAY_BASE_URL: process.env.NAKAMA_PAY_BASE_URL || 'https://pay.nakamastore.my.id',
+  NAKAMA_PAY_WEBHOOK_SECRET: process.env.NAKAMA_PAY_WEBHOOK_SECRET || '',
   BAYAR_GG_API_KEY: process.env.BAYAR_GG_API_KEY || '',
   BAYAR_GG_BASE_URL: process.env.BAYAR_GG_BASE_URL || 'https://www.bayar.gg/api',
   BAYAR_GG_PAYMENT_METHOD: process.env.BAYAR_GG_PAYMENT_METHOD || 'qris',
@@ -91,11 +90,11 @@ export function validateConfig() {
   }
   
   const hasMidtrans = Boolean(BOT_CONFIG.MIDTRANS_SERVER_KEY);
-  const hasQiospay = Boolean(BOT_CONFIG.QIOSPAY_MERCHANT_CODE && BOT_CONFIG.QIOSPAY_API_KEY && BOT_CONFIG.QIOSPAY_QRIS_STRING);
+  const hasNakama = Boolean(BOT_CONFIG.NAKAMA_PAY_LICENSE_KEY);
   const hasTokopay = Boolean(process.env.TOKOPAY_MERCHANT_ID && process.env.TOKOPAY_SECRET_KEY);
   const hasBayarGg = Boolean(BOT_CONFIG.BAYAR_GG_API_KEY);
-  if (!hasMidtrans && !hasQiospay && !hasTokopay && !hasBayarGg) {
-    errors.push('At least one payment provider (Midtrans, Tokopay, Qiospay, or Bayar.gg) must be configured');
+  if (!hasMidtrans && !hasNakama && !hasTokopay && !hasBayarGg) {
+    errors.push('At least one payment provider (Midtrans, Tokopay, NAKAMA Pay, or Bayar.gg) must be configured');
   }
   
   if (errors.length > 0) {

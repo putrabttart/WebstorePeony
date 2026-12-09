@@ -22,7 +22,7 @@ Panduan ini fokus pada 3 service inti: **Admin Dashboard**, **Bot Telegram**, da
 
 1. Push repo ke GitHub.
 2. Pastikan migrasi database sudah dijalankan di Supabase (lihat `supabase/README.md`).
-3. Siapkan kredensial: Supabase (URL, anon key, service_role key), Midtrans, dan (opsional) Tokopay/Qiospay, Resend/SMTP, hCaptcha, Telegram bot token.
+3. Siapkan kredensial: Supabase (URL, anon key, service_role key), Midtrans, dan (opsional) Tokopay/NAKAMA Pay, Resend/SMTP, hCaptcha, Telegram bot token.
 4. Di Railway: **New Project → Deploy from GitHub repo** → pilih repo ini.
 
 ---
@@ -87,11 +87,10 @@ Opsional (gateway tambahan & tuning):
 ```
 TOKOPAY_MERCHANT_ID=Mxxx
 TOKOPAY_SECRET_KEY=xxx
-QIOSPAY_MERCHANT_CODE=QPxxx
-QIOSPAY_API_KEY=xxx
-QIOSPAY_SECRET_KEY=<buat-sendiri>
-QIOSPAY_QRIS_STRING=00020101...   # raw QRIS statis utuh dari Qiospay
-QIOSPAY_MAX_ADMIN_FEE=300
+NAKAMA_PAY_LICENSE_KEY=nk_live_xxx
+NAKAMA_PAY_BASE_URL=https://pay.nakamastore.my.id
+NAKAMA_PAY_WEBHOOK_SECRET=whsec_xxx
+NAKAMA_PAY_UPSTREAM=
 BAYAR_GG_API_KEY=YOUR_API_KEY_HERE
 BAYAR_GG_BASE_URL=https://www.bayar.gg/api
 BAYAR_GG_PAYMENT_METHOD=qris
@@ -109,7 +108,7 @@ PRODUCT_TTL_MS=300000
 - `WEBHOOK_WEB_URL` = endpoint webhook web user. Bot meneruskan notifikasi pembayaran order `PBS-*` ke sini. Wajib benar agar item digital web user terkirim.
 - Set **Notification URL Midtrans** (dashboard Midtrans) ke `https://<domain-bot>/webhook/midtrans`.
 - `MIDTRANS_IS_PRODUCTION=true` untuk akun produksi; `false` untuk sandbox.
-- Jika `active_payment_gateway=qiospay`, ketiga env Qiospay (`MERCHANT_CODE`, `API_KEY`, `QRIS_STRING`) wajib tersedia di service bot. Bot membuat QRIS dinamis dan memverifikasi pembayaran melalui mutasi Qiospay.
+- Jika `active_payment_gateway=nakama`, `NAKAMA_PAY_LICENSE_KEY` dan `NAKAMA_PAY_WEBHOOK_SECRET` wajib tersedia.
 
 ---
 
@@ -152,11 +151,10 @@ Opsional (gateway tambahan):
 ```
 TOKOPAY_MERCHANT_ID=Mxxx
 TOKOPAY_SECRET_KEY=xxx
-QIOSPAY_MERCHANT_CODE=QPxxx
-QIOSPAY_API_KEY=xxx
-QIOSPAY_SECRET_KEY=<buat-sendiri>
-QIOSPAY_QRIS_STRING=00020101...   # raw QRIS dari dashboard Qiospay (utuh!)
-QIOSPAY_MAX_ADMIN_FEE=300
+NAKAMA_PAY_LICENSE_KEY=nk_live_xxx
+NAKAMA_PAY_BASE_URL=https://pay.nakamastore.my.id
+NAKAMA_PAY_WEBHOOK_SECRET=whsec_xxx
+NAKAMA_PAY_UPSTREAM=
 BAYAR_GG_API_KEY=YOUR_API_KEY_HERE
 BAYAR_GG_BASE_URL=https://www.bayar.gg/api
 BAYAR_GG_PAYMENT_METHOD=qris
@@ -169,12 +167,11 @@ BAYAR_GG_USE_QRIS_CONVERTER=false
 **Catatan penting**
 - `NEXT_PUBLIC_*` (Supabase URL, anon key, Midtrans client key, hCaptcha site key) **wajib ada saat build**.
 - `RESEND_FROM_EMAIL` harus domain yang **sudah diverifikasi** di Resend, kalau tidak email item digital gagal terkirim.
-- `WEBHOOK_SECRET` dipakai untuk autentikasi event internal Qiospay → `/api/webhook`. Wajib di-set kalau pakai Qiospay.
-- **Gateway pembayaran** dipilih lewat tabel `settings` key `active_payment_gateway` (`midtrans` / `tokopay` / `qiospay` / `bayargg`) — diatur dari Admin Dashboard, bukan env.
+- **Gateway pembayaran** dipilih lewat tabel `settings` key `active_payment_gateway` (`midtrans` / `tokopay` / `nakama` / `bayargg`) — diatur dari Admin Dashboard, bukan env.
 - Callback pembayaran (produksi):
   - Midtrans: Notification URL diarahkan ke bot (`/webhook/midtrans`), lalu bot forward ke `WEBHOOK_WEB_URL`. Untuk order web murni, web user juga punya auto-trigger via polling.
   - Tokopay: set Callback URL di dashboard Tokopay ke `https://<domain-user>/api/webhook`.
-  - Qiospay: set Callback URL di dashboard Qiospay ke `https://<domain-user>/api/callback/accept/<QIOSPAY_SECRET_KEY>`.
+  - NAKAMA Pay web: `https://<domain-user>/api/callback/nakama`. Untuk bot: `https://<domain-bot>/webhook/nakama`.
   - Bayar.gg: callback dikirim per invoice oleh aplikasi ke `/api/callback/bayargg/<BAYAR_GG_WEBHOOK_SECRET>` (web) atau `/webhook/bayargg/<BAYAR_GG_WEBHOOK_SECRET>` (bot).
 
 ---
@@ -217,6 +214,6 @@ Start Command harus pakai `$PORT`:
 2. Deploy **bot-telegram** dulu → catat domain publiknya.
 3. Deploy **web user** → isi `WEBHOOK_WEB_URL` di bot dengan `https://<domain-user>/api/webhook`.
 4. Deploy **dashboard** → isi `NEXT_PUBLIC_BOT_URL` = domain bot.
-5. Set Notification/Callback URL di dashboard gateway (Midtrans/Tokopay/Qiospay).
+5. Set Notification/Callback URL di dashboard gateway (Midtrans/Tokopay/NAKAMA Pay).
 6. Set `active_payment_gateway` di dashboard admin.
 7. Tes 1 order kecil end-to-end.

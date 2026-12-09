@@ -208,6 +208,21 @@ Cek endpoint `get-payment-methods.php`. Beberapa metode memerlukan Premium, KYC,
 - Pastikan `final_amount` sama dengan `orders.total_amount`.
 - Pastikan API key milik owner invoice.
 
+### QRIS Livin dibayar tetapi invoice tetap pending
+
+Periksa `GET /get-payment-methods.php` dan `GET /accounts-connect.php?provider=livin&action=history`.
+
+Jika history menunjukkan pembayaran sukses tetapi:
+
+- `paymentName` masih `QRIS Statis`
+- `gateway` adalah `mti_static`
+- `orderId`, `merchantTransactionId`, dan `mandiriTransactionId` kosong
+- `check-payment.php` masih mengembalikan `pending`
+
+maka transaksi merchant belum ditautkan oleh Bayar.gg ke invoice. Jangan menyelesaikan order hanya dengan mencocokkan nominal karena dapat salah mengaitkan transaksi lain dengan nominal sama. Kirim invoice ID, transaction ID/RRN, waktu, dan respons metode/history ke support Bayar.gg agar konfigurasi Generate QRIS High Risk atau matching provider diperiksa.
+
+Pastikan `BAYAR_GG_WEBHOOK_SECRET` adalah secret nyata, bukan placeholder seperti `<random-secret-kuat>`.
+
 ### Response bukan JSON
 
 Pastikan base URL tepat:

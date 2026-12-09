@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { checkBayarGgPayment, mapBayarGgStatus } from '@/lib/payments/bayargg'
-import { settleQiospayOrder } from '@/lib/orders/settle-qiospay'
+import { settlePaidOrder } from '@/lib/orders/settle-order'
 import { logError, logInfo, logWarn } from '@/lib/logging/terminal-log'
 
 const supabase = createClient(
@@ -42,7 +42,7 @@ export async function POST(request: NextRequest, { params }: { params: { secret:
       return NextResponse.json({ success: false, error: 'Amount mismatch' }, { status: 409 })
     }
 
-    const result = await settleQiospayOrder(order.order_id, expectedAmount)
+    const result = await settlePaidOrder(order.order_id, expectedAmount)
     logInfo('BAYARGG CALLBACK', 'Payment processed', { invoiceId, orderId: order.order_id, completed: result.completed })
     return NextResponse.json({ success: true, completed: result.completed })
   } catch (error: any) {

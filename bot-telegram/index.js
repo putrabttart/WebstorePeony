@@ -40,7 +40,7 @@ import {
   handleTextMessage,
 } from './src/bot/handlers/commands.js';
 import { handleCallbackQuery } from './src/bot/handlers/callbacks.js';
-import { restorePendingQiospayOrders } from './src/bot/handlers/purchase.js';
+import { restorePendingGatewayOrders } from './src/bot/handlers/purchase.js';
 import { handleAdminCommand } from './src/bot/handlers/admin.js';
 import {
   handleMidtransWebhook,
@@ -49,6 +49,7 @@ import {
   handleStatusEndpoint,
 } from './src/bot/handlers/webhook.js';
 import { handleBayarGgWebhook } from './src/bot/handlers/bayargg-webhook.js';
+import { handleNakamaWebhook } from './src/bot/handlers/nakama-webhook.js';
 import { upsertUser } from './src/database/users.js';
 
 console.log('\n' + '═'.repeat(50));
@@ -202,6 +203,9 @@ bot.catch((err, ctx) => {
 const app = express();
 
 // Middleware
+app.post('/webhook/nakama', express.raw({ type: 'application/json' }), (req, res) => {
+  handleNakamaWebhook(req, res, bot.telegram);
+});
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(Logger.createExpressMiddleware());
@@ -305,10 +309,10 @@ async function launch() {
     console.log(`✅ Products loaded: ${products.length}`);
 
     try {
-      const restored = await restorePendingQiospayOrders(bot.telegram);
-      logger.info(`✅ Restored pending Qiospay/Bayar.gg orders: ${restored}`);
+      const restored = await restorePendingGatewayOrders(bot.telegram);
+      logger.info(`✅ Restored pending NAKAMA Pay/Bayar.gg orders: ${restored}`);
     } catch (restoreError) {
-      logger.warn('Could not restore pending Qiospay/Bayar.gg orders', { error: restoreError?.message });
+      logger.warn('Could not restore pending NAKAMA Pay/Bayar.gg orders', { error: restoreError?.message });
     }
     
     // Start scheduler

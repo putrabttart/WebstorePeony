@@ -24,7 +24,7 @@ export interface SettleResult {
 }
 
 /**
- * Settle a paid Qiospay order IN-PROCESS (no self-HTTP).
+ * Settle a paid order IN-PROCESS (no self-HTTP).
  *
  * Steps (idempotent):
  *  1. Flip order pending -> completed (guarded by .neq completed).
@@ -34,7 +34,7 @@ export interface SettleResult {
  *
  * Safe to call from the webhook, the payment-status poller, and the callback route.
  */
-export async function settleQiospayOrder(orderId: string, expectedAmount?: number): Promise<SettleResult> {
+export async function settlePaidOrder(orderId: string, expectedAmount?: number): Promise<SettleResult> {
   // Load order
   const { data: order } = await supabase
     .from('orders')
@@ -205,7 +205,7 @@ export async function settleQiospayOrder(orderId: string, expectedAmount?: numbe
     await sendDeliveryEmail(order.id, orderId)
   }
 
-  logInfo('SETTLE', 'Qiospay order settled', {
+  logInfo('SETTLE', 'Paid order settled', {
     orderId, itemsReady, finalizedCount: finalized.length, alreadyCompleted,
   })
 
@@ -306,7 +306,7 @@ async function sendDeliveryEmail(orderUuid: string, orderId: string) {
 
 /**
  * Send the "PEMBAYARAN BERHASIL" notification to admin Telegram chat(s).
- * Self-contained so the Qiospay direct-settle path (payment-status poller +
+ * Self-contained so the direct settlement path (payment-status poller +
  * callback) notifies admins, mirroring the Midtrans/webhook flow.
  */
 async function notifyAdminPaymentSuccess(data: { orderId: string; amount: number; customerName: string }) {
@@ -331,7 +331,7 @@ async function notifyAdminPaymentSuccess(data: { orderId: string; amount: number
     `Order ID: ${data.orderId}`,
     data.customerName ? `Customer: ${data.customerName}` : null,
     `Amount: Rp ${Number(data.amount || 0).toLocaleString('id-ID')}`,
-    'Payment: QIOSPAY',
+    'Payment: QRIS',
     '',
     'ℹ️ Produk diproses auto-delivery.',
     '───────────────────────',

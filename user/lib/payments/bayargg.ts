@@ -9,16 +9,45 @@ function config() {
 
 async function request(path: string, options: RequestInit = {}) {
   const { apiKey, baseUrl } = config()
-  const response = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers: {
-      Accept: 'application/json',
-      'X-API-Key': apiKey,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {}),
-    },
-    cache: 'no-store',
-  })
+  const method = String(options.method || 'GET').toUpperCase()
+  const maxAttempts = method === 'GET' ? 3 : 1 // Never retry create-payment (could duplicate invoices).
+  let response: Response | null = null
+  let lastError: any = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15_000)
+    try {
+      response = await fetch(`${baseUrl}${path}`, {
+        ...options,
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'X-API-Key': apiKey,
+          ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(options.headers || {}),
+        },
+        cache: 'no-store',
+      })
+      if ((response.status === 429 || response.status >= 500) && attempt < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, 400 * attempt))
+        continue
+      }
+      break
+    } catch (error: any) {
+      lastError = error
+      if (attempt < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, 400 * attempt))
+        continue
+      }
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  if (!response) {
+    const cause = lastError?.cause
+    const detail = [lastError?.message, cause?.code, cause?.message].filter(Boolean).join(' | ')
+    throw new Error(`Bayar.gg network error: ${detail || 'fetch failed'}`)
+  }
   const text = await response.text()
   let json: any
   try { json = JSON.parse(text) } catch { throw new Error(`Bayar.gg response bukan JSON (HTTP ${response.status})`) }

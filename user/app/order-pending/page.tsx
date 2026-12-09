@@ -10,12 +10,15 @@ function OrderPendingInner() {
   const router = useRouter()
   const { user, loading: authLoading } = useAuth()
   const orderId = searchParams.get('orderId')
-  const qrString = searchParams.get('qrString')
-  const qrUrl = searchParams.get('qrUrl')
-  const transactionId = searchParams.get('transactionId')
-  const amount = searchParams.get('amount')
-  const adminFee = searchParams.get('adminFee')
-  const subtotal = searchParams.get('subtotal')
+  const [paymentData, setPaymentData] = useState({
+    qrString: searchParams.get('qrString') || '',
+    qrUrl: searchParams.get('qrUrl') || '',
+    transactionId: searchParams.get('transactionId') || '',
+    amount: searchParams.get('amount') || '',
+    adminFee: searchParams.get('adminFee') || '',
+    subtotal: searchParams.get('subtotal') || '',
+  })
+  const { qrString, qrUrl, transactionId, amount, adminFee, subtotal } = paymentData
 
   // 'checking' until we confirm the logged-in user owns this order.
   const [access, setAccess] = useState<'checking' | 'ok' | 'denied'>('checking')
@@ -31,6 +34,28 @@ function OrderPendingInner() {
   // or overlapping status requests.
   const redirectingRef = useRef(false)
   const pollInFlightRef = useRef(false)
+
+  // QR payloads (especially data:image base64) can exceed HTTP header limits when
+  // placed in the URL. Checkout stores them in sessionStorage and the URL carries
+  // only the short order ID.
+  useEffect(() => {
+    if (!orderId) return
+    try {
+      const stored = sessionStorage.getItem(`pending_payment_${orderId}`)
+      if (!stored) return
+      const parsed = JSON.parse(stored)
+      setPaymentData({
+        qrString: String(parsed.qrString || ''),
+        qrUrl: String(parsed.qrUrl || ''),
+        transactionId: String(parsed.transactionId || ''),
+        amount: parsed.amount == null ? '' : String(parsed.amount),
+        adminFee: parsed.adminFee == null ? '' : String(parsed.adminFee),
+        subtotal: parsed.subtotal == null ? '' : String(parsed.subtotal),
+      })
+    } catch {
+      sessionStorage.removeItem(`pending_payment_${orderId}`)
+    }
+  }, [orderId])
 
   // Auth + ownership gate: must be logged in and own this order.
   useEffect(() => {
@@ -111,7 +136,7 @@ function OrderPendingInner() {
 
       setExpiryTs(expiry)
     }
-  }, [orderId, qrString, router])
+  }, [orderId, qrString, qrUrl, router])
 
   useEffect(() => {
     if (!qrCodeUrl || !expiryTs) return
